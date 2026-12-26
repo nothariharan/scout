@@ -25,7 +25,11 @@ import { placeCall } from '../telephony/twilio-client.js';
 import { verifyElevenLabsSignature } from './verify-signature.js';
 import { createBenchmarkService } from '../benchmark/benchmark-service.js';
 
-export function createServer({ requirement, benchmark, discovery = discoverCandidates, callProvider = placeCall, requirementStore = createRequirementStore({ filePath: process.env.SCOUT_LOCAL_STATE_PATH }), benchmarkService = createBenchmarkService() } = {}) {
+export function createServer({ requirement, benchmark, discovery = discoverCandidates, callProvider = placeCall, requirementStore, benchmarkService } = {}) {
+  // A shared lookup releases candidate writes together. Only assume the built-in memory store can handle that.
+  const filePath = process.env.SCOUT_LOCAL_STATE_PATH;
+  benchmarkService ??= createBenchmarkService({ sharePending: !requirementStore && !filePath });
+  requirementStore ??= createRequirementStore({ filePath });
   const service = createNegotiationService({ requirement, benchmark });
   const services = new Map();
   if (requirement) services.set('default', service);

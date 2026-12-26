@@ -5,34 +5,51 @@
 
 import { fetchAreaRentData } from './tavily-client.js';
 
+// Limit how long new callers join a slow lookup without cancelling a valid late reply.
+const JOIN_WINDOW_MS = 1000;
+
 /**
  * @param {object} [opts]
  * @param {Function} [opts.client] - injectable fetcher (for tests/demo)
  * @param {number}   [opts.ttlMs] - cache lifetime
+ * @param {boolean}  [opts.sharePending] - opt in when consumers can safely finish together
  * @param {Object}   [opts.fallbackByPincode] - pincode -> effective monthly cost
  */
 export function createBenchmarkService({
   client = fetchAreaRentData,
   ttlMs = 1000 * 60 * 60,
+  sharePending = false,
   fallbackByPincode = {},
 } = {}) {
-  const cache = new Map(); // key -> { value, expiresAt }
+  const cache = new Map();
 
   function keyOf({ area, city, pincode, country = 'india' }, dealType) {
     return JSON.stringify([dealType, country, pincode ?? '', (area ?? '').toLowerCase(), (city ?? '').toLowerCase()]);
   }
 
+  async function lookup(location, dealType) {
+    const raw = await client({ ...location, dealType });
+    return summarize(raw, location, fallbackByPincode);
+  }
+
   async function getBenchmark(location = {}, dealType = 'pg') {
+    if (ttlMs <= 0) return lookup(location, dealType);
     const key = keyOf(location, dealType);
     const hit = cache.get(key);
     if (hit && hit.expiresAt > Date.now()) {
-      return hit.value;
+      return hit.pending ? { ...(await hit.pending) } : hit.value;
     }
 
-    const raw = await client({ ...location, dealType });
-    const value = summarize(raw, location, fallbackByPincode);
-    cache.set(key, { value, expiresAt: Date.now() + ttlMs });
-    return value;
+    const entry = { pending: lookup(location, dealType), expiresAt: Date.now() + JOIN_WINDOW_MS };
+    if (sharePending) cache.set(key, entry);
+    try {
+      const value = await entry.pending;
+      if (!sharePending || cache.get(key) === entry) cache.set(key, { value, expiresAt: Date.now() + ttlMs });
+      return value;
+    } catch (error) {
+      if (cache.get(key) === entry) cache.delete(key);
+      throw error;
+    }
   }
 
   return { getBenchmark };
