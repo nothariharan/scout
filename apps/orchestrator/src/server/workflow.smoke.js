@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, rm, rmdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRequirementStore } from '../requests/requirement-store.js';
 import { createServer } from './http-server.js';
 
 const requirement = { location: { area: 'Koramangala', city: 'Bengaluru' }, budget: { ideal: 10000, ceiling: 12000 }, negotiation_posture: 'balanced' };
@@ -25,4 +29,36 @@ assert.equal(dispatched.body.calls[0].reason, 'outbound calling is disabled');
 assert.equal(dispatched.body.calls[1].reason, 'candidate has no published phone number');
 assert.equal((await api('GET', `/requirements/${id}/calls`)).body.calls.length, 2);
 server.close();
+
+// Exercise the file-backed store used by the local launcher across restarts.
+const folder = await mkdtemp(join(tmpdir(), 'scout-requirements-'));
+try {
+  const filePath = join(folder, 'state.json');
+  const seed = await createRequirementStore({ filePath }).create({ spec: requirement });
+  const store = createRequirementStore({ filePath });
+  const [first, second] = await Promise.all([store.get(seed.id), store.get(seed.id)]);
+  assert.deepEqual(first, seed);
+  assert.deepEqual(second, seed);
+
+  const candidates = [{ listing_id: 'original' }];
+  const saved = Promise.all([store.confirm(seed.id), store.setCandidates(seed.id, candidates)]);
+  candidates[0].listing_id = 'changed';
+  await saved;
+  const restarted = createRequirementStore({ filePath });
+  const record = await restarted.get(seed.id);
+  assert.ok(record.confirmed_at);
+  assert.equal(record.candidates[0].listing_id, 'original');
+
+  // A failed write must not leak into memory or into the next successful save.
+  await mkdir(filePath + '.tmp');
+  await assert.rejects(restarted.setCandidates(seed.id, []),
+    (error) => ['EISDIR', 'EPERM', 'EACCES'].includes(error.code) && error.path === filePath + '.tmp');
+  await rmdir(filePath + '.tmp');
+  assert.deepEqual(await restarted.get(seed.id), record);
+  await restarted.create({ spec: requirement });
+  assert.deepEqual(await createRequirementStore({ filePath }).get(seed.id), record);
+} finally {
+  await rm(folder, { recursive: true, force: true });
+}
+
 console.log('workflow.smoke.js: confirmation, OSM discovery, and guarded dispatch are wired');

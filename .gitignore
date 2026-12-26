@@ -26,3 +26,7 @@ recordings/
 Thumbs.db
 .vscode/
 .vercel
+
+AGENTS.md
+.Codex/
+settings.local.json
