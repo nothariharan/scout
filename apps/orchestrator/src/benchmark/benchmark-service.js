@@ -18,12 +18,12 @@ export function createBenchmarkService({
 } = {}) {
   const cache = new Map(); // key -> { value, expiresAt }
 
-  function keyOf(location) {
-    return `${location.pincode || ''}|${(location.area || '').toLowerCase()}|${(location.city || '').toLowerCase()}`;
+  function keyOf({ area, city, pincode, country = 'india' }, dealType) {
+    return JSON.stringify([dealType, country, pincode ?? '', (area ?? '').toLowerCase(), (city ?? '').toLowerCase()]);
   }
 
   async function getBenchmark(location = {}, dealType = 'pg') {
-    const key = keyOf(location);
+    const key = keyOf(location, dealType);
     const hit = cache.get(key);
     if (hit && hit.expiresAt > Date.now()) {
       return hit.value;
